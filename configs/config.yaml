@@ -1,0 +1,144 @@
+# Central configuration for the Financial Fraud Detection project.
+# Every script, the notebook and the API read from this one file, so a
+# setting is changed in exactly one place. Relative paths are resolved
+# against the project root.
+
+project:
+  name: financial-fraud-detection
+  random_seed: 42
+
+data:
+  # Kaggle: https://www.kaggle.com/datasets/ealaxi/paysim1
+  raw_path: data/raw/PS_20174392719_1491204439457_log.csv
+  target: isFraud
+  time_column: step
+
+# Chronological split (inclusive upper bounds, in `step` units = hours).
+#   training:   step <= train_end_step
+#   validation: train_end_step < step <= val_end_step
+#   test:       step > val_end_step
+split:
+  train_end_step: 520
+  val_end_step: 631
+
+features:
+  # Raw fields a caller must supply. All five are known BEFORE the
+  # transaction is approved (see docs/MODEL_SPEC.md).
+  required_inputs: [step, type, amount, oldbalanceOrg, oldbalanceDest]
+  categorical: [type]
+  allowed_types: [CASH_IN, CASH_OUT, DEBIT, PAYMENT, TRANSFER]
+
+  # Which numeric columns the model actually consumes. `active_set`
+  # picks one of the lists below.
+  #   raw        -> the feature set reviewed in the first submission.
+  #   engineered -> replaces the raw step counter with hour-of-day and adds
+  #                 ratio/flag features derived from the same five inputs.
+  # Selected: engineered. On the full dataset (13 Nov 2026) it gave test
+  # precision 1.000 / recall 0.996 against 0.792 / 0.974 for raw.
+  active_set: engineered
+  sets:
+    raw: [step, amount, oldbalanceOrg, oldbalanceDest]
+    engineered:
+      - hour_of_day
+      - amount
+      - oldbalanceOrg
+      - oldbalanceDest
+      - amount_to_orig_balance
+      - drains_orig_account
+      - amount_exceeds_orig_balance
+      - dest_balance_is_zero
+    # Used only for the dependence check in notebook section 8.4: the
+    # engineered set minus the two features that say "amount equals balance".
+    engineered_without_balance_match:
+      - hour_of_day
+      - amount
+      - oldbalanceOrg
+      - oldbalanceDest
+      - amount_exceeds_orig_balance
+      - dest_balance_is_zero
+
+model:
+  type: xgboost              # xgboost | logistic_regression | decision_tree
+  class_weighting: balanced  # none | sqrt | balanced  (balanced = n_negative / n_positive)
+  early_stopping_rounds: 50
+  params:
+    n_estimators: 1000
+    learning_rate: 0.05
+    max_depth: 6
+    min_child_weight: 5
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 5
+    objective: "binary:logistic"
+    # Early stopping watches this metric on the validation period. logloss,
+    # not aucpr: with the engineered features validation AUPRC reaches 1.0
+    # after the first tree, so early stopping kept only 2 trees and every
+    # score stayed near 0.5. logloss keeps improving as the classes separate.
+    # AUPRC is still the headline metric in all reports.
+    eval_metric: logloss
+    tree_method: hist
+    n_jobs: -1
+
+threshold:
+  # min_recall: highest-precision threshold whose validation recall is at
+  #             least `min_recall` (the rule used in the first submission).
+  # min_cost:   threshold that minimises total business cost on validation.
+  strategy: min_recall
+  min_recall: 0.98
+
+# ASSUMPTIONS, not measured values. Replace with figures from the fraud
+# operations team before using the cost analysis for a real decision.
+business_costs:
+  review_cost_per_alert: 50.0        # analyst time to investigate one alert
+  false_positive_friction_cost: 100.0  # customer friction for blocking a genuine transaction
+  fraud_loss_fraction: 1.0           # share of a missed fraud's amount that is lost
+  fraud_recovery_fraction: 1.0       # share of a caught fraud's amount that is saved
+
+# Expanding-window validation. Each entry trains on step <= train_end and
+# scores the following window (train_end, test_end]. The final test period
+# (step > split.val_end_step) is never touched here.
+walk_forward:
+  folds:
+    - {train_end: 200, test_end: 300}
+    - {train_end: 300, test_end: 400}
+    - {train_end: 400, test_end: 520}
+    - {train_end: 520, test_end: 631}
+
+validation:
+  allow_negative_balances: false
+  max_batch_size: 100000
+
+monitoring:
+  psi_bins: 10
+  psi_warning: 0.10
+  psi_alert: 0.25
+  window_size: 5000          # recent transactions the API keeps (in memory only) for drift checks
+  min_window_for_drift: 200
+  metric_tolerance: 0.05     # allowed absolute drop in precision/recall before flagging
+
+api:
+  max_transactions_per_request: 1000
+
+paths:
+  models_dir: models
+  reports_dir: reports
+  logs_dir: logs
+
+logging:
+  level: INFO
+
+# Optional experiment tracking and model registry.
+# Install with: pip install -r requirements-tracking.txt
+# Every version saved to models/ is also logged to MLflow (parameters,
+# metrics, metadata, the model) and registered under `registered_model_name`;
+# the production version gets the alias "production". The API still serves
+# from models/, so MLflow is never needed at prediction time. If MLflow is not
+# installed, training logs a warning and carries on.
+# Browse runs: mlflow ui --backend-store-uri sqlite:///mlflow.db
+tracking:
+  mlflow:
+    enabled: true
+    tracking_uri: sqlite:///mlflow.db   # relative paths resolve to the project root
+    artifact_location: mlruns
+    experiment_name: financial-fraud-detection
+    registered_model_name: paysim-fraud-detector

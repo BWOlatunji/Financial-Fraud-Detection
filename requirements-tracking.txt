@@ -1,0 +1,6 @@
+# Optional: experiment tracking and the visual drift report.
+#   pip install -r requirements-tracking.txt
+# Versions tested with this project (25 Nov 2026). Neither package is needed
+# by the API or by prediction.
+mlflow==3.18.0
+evidently==0.7.23
