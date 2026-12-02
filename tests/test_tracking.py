@@ -21,8 +21,17 @@ def test_tracking_is_off_in_test_config(config):
 
 
 def test_relative_sqlite_uri_is_anchored_at_project_root():
+    import tempfile
+    from pathlib import Path
+
+    from src.config import PROJECT_ROOT
+
     resolved = resolve_tracking_uri("sqlite:///mlflow.db")
-    assert resolved.startswith("sqlite:///") and resolved.endswith("/mlflow.db")
+    assert resolved == "sqlite:///" + (PROJECT_ROOT / "mlflow.db").as_posix()
+
+    # Absolute paths are left alone, whatever the operating system.
+    absolute = (Path(tempfile.gettempdir()) / "mlflow.db").resolve().as_posix()
+    assert resolve_tracking_uri(f"sqlite:///{absolute}") == f"sqlite:///{absolute}"
     assert resolve_tracking_uri("sqlite:////abs/path.db") == "sqlite:////abs/path.db"
     assert resolve_tracking_uri("http://localhost:5000") == "http://localhost:5000"
 

@@ -46,7 +46,10 @@ def resolve_tracking_uri(uri: str) -> str:
     prefix = "sqlite:///"
     if uri.startswith(prefix):
         path = Path(uri[len(prefix):])
-        if not path.is_absolute():
+        # Relative only when the path has neither a drive nor a root
+        # ("mlflow.db"). "/abs/x.db" and "C:/x.db" are left as written on
+        # every OS; on Windows "/abs/x.db" is rooted but not "absolute".
+        if not path.anchor:
             return prefix + resolve_path(path).as_posix()
     return uri
 
